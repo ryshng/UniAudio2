@@ -18,17 +18,17 @@ if _PROJECT_ROOT not in sys.path:
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+from evaluation.speech_edit_ss import Generator
 from llm_models.model_new import Model_stage3, ModelArgs
 from llm_utils.train_utils import resume_for_inference
 from llm_utils.arguments import str2bool
-
-from evaluation.speech_edit_ss import Generator
 from llm_utils.task_definition import speech_edit_format
 
 
+TASK_NAME="speech_edit"
 TASK_PROMPT_SUFFIX = "\n\n"  # match tokenize_tasks: tokenize(p_norm+'\n\n')
 
-def _get_prompt_tensor(args, text_tokenizer, task_name="speech_edit"):
+def _get_prompt_tensor(args, text_tokenizer):
     """Get prompt tensor from --prompt_text or --prompt_json, tokenized with TASK_PROMPT_SUFFIX."""
     prompt_text = (getattr(args, "prompt_text", None) or "").strip()
     prompt_json_path = getattr(args, "prompt_json", None)
@@ -37,16 +37,11 @@ def _get_prompt_tensor(args, text_tokenizer, task_name="speech_edit"):
     elif prompt_json_path and os.path.isfile(prompt_json_path):
         with open(prompt_json_path, "r", encoding="utf-8") as f:
             prompts_by_task = json.load(f)
-        key = task_name
-        if key not in prompts_by_task:
-            key = task_name if task_name in prompts_by_task else task_name.upper()
-        if key not in prompts_by_task:
-            key = list(prompts_by_task.keys())[0]
-        prompt_list = prompts_by_task[key]
+        prompt_list = prompts_by_task[TASK_NAME]
         if not prompt_list:
-            raise ValueError(f"Task '{key}' has no prompts in {prompt_json_path}.")
+            raise ValueError(f"Task speech_edit has no prompts in {prompt_json_path}.")
         chosen = random.choice(prompt_list)
-        print(f"[Prompt] task={task_name}, key={key}, chosen: {chosen[:60]}...")
+        print(f"[Prompt] task=speech_edit, chosen: {chosen[:60]}...")
     else:
         raise ValueError("Provide --prompt_text or --prompt_json.")
     text_to_tokenize = chosen.strip() + TASK_PROMPT_SUFFIX
@@ -99,10 +94,9 @@ def _encode_audio_to_tokens(args, device):
         torch.save(reason_codec.cpu(), os.path.join(out_dir, f"{name}_reason.pt"))
         torch.save(rec_codec.cpu(), os.path.join(out_dir, f"{name}_semantic.pt"))
         names.append(name)
-        wave = codec.detokenize_no_reason(rec_codec, return_reasoning_text=False, steps=10)
+        # wave = codec.detokenize_no_reason(rec_codec, return_reasoning_text=False, steps=10)
         #torchaudio.save(os.path.join(out_dir, f"{name}_wave.wav"), wave, sample_rate=sample_rate)
         print(f"[Encode] {path} -> {name}_reason.pt, {name}_semantic.pt")
-        #assert 1==2
     return out_dir, names
 
 
@@ -140,13 +134,6 @@ def _load_config_and_llm(args):
     return train_args, model, device
 
 # --------------- Generation: text -> LLM -> token -> Codec decode to wav ---------------
-def _generation_method_name(task):
-    """Map generation task to Generator method name."""
-    t = task.strip().lower()
-    if t == "speech_edit":
-        return "generate_audio"
-    raise ValueError(f"Unknown generation task: {task}")
-
 def run_generation_stage1(args):
     """Generation stage1: load LLM + task Generator from evaluation, predict reason/semantic tokens, save .pt."""
     out_dir = args.output_dir
@@ -185,15 +172,11 @@ def run_generation_stage1(args):
     )
     text_tokenizer = generator._text_tokenizer
     task_prompt = _get_prompt_tensor(args, text_tokenizer)
-    
-    instruction_tokens = None
 
     instruction_tokens = torch.tensor(
         text_tokenizer.tokenize(args.text.strip()),
         dtype=torch.long,
     )
-    
-    gen_fn = getattr(generator, "generate_audio")
 
     for name in names:
         reason_path = os.path.join(source_dir, f"{name}_reason.pt")
@@ -212,7 +195,7 @@ def run_generation_stage1(args):
 
         d["text_seq"] = instruction_tokens
 
-        reason_tokens, semantic_tokens = gen_fn(
+        reason_tokens, semantic_tokens = generator.generate_audio(
             task_prompt=task_prompt,
             task_name="speech_edit", # speech s2s or speech edit
             d=d,
@@ -234,8 +217,15 @@ def run_generation_stage2(args):
     rank = getattr(args, "rank", 0)
     device = torch.device(f"cuda:{rank % torch.cuda.device_count()}" if rank >= 0 and torch.cuda.is_available() else "cpu")
     codec = _load_codec(args, device)
+    # validar carpeta tokens
     token_dir = getattr(args, "token_dir", None) or args.output_dir
+    if not os.path.isdir(token_dir):
+        raise ValueError(f"La carpeta de tokens no existe: {token_dir}")
+    
     reason_files = sorted(glob.glob(os.path.join(token_dir, "*_reason.pt")))
+    if not reason_files:
+        raise ValueError(f"No se encontraron archivos *_reason.pt en: {token_dir}")
+
     names = [os.path.basename(p).replace("_reason.pt", "") for p in reason_files]
     wav_dir = getattr(args, "wav_dir", None) or os.path.join(token_dir, "wavs")
     os.makedirs(wav_dir, exist_ok=True)
@@ -255,7 +245,7 @@ def run_generation_stage2(args):
 
 # --------------- Arguments and entry ---------------
 def get_parser():
-    p = argparse.ArgumentParser(description="Multi-task inference: understanding (audio->text) or generation (text->wav)")
+    p = argparse.ArgumentParser(description="Speech Edit Inference (generation task: (text->wav))")
     p.add_argument("--stage", type=str, default="all", choices=["1", "2", "all"],
                    help="Generation only: 1=LLM->tokens, 2=codec->wav, all=both (unload LLM in between)")
     # Understanding inputs
@@ -302,40 +292,40 @@ def get_parser():
 def main():
     parser = get_parser()
     args = parser.parse_args()
-
-    # validaciones input para speech edit
-    has_src_audio = (
-        args.audio and os.path.isfile(args.audio)
-        or (args.audio_dir and os.path.isdir(args.audio_dir))
-        or (args.token_dir and os.path.isdir(args.token_dir))
-    )
-
-    if not has_src_audio:
-        raise ValueError(
-            f"speech edit task requires --audio, --audio_dir, or --token_dir."
-        )
-    if args.text_file:
-        raise ValueError("speech_edit uses --text, not --text_file.")
-    if not args.text or not args.text.strip():
-        raise ValueError("speech_edit requires an instruction in --text.")
-
-    if not args.llm_train_config or not args.text_tokenizer_path:
-        raise ValueError("Set --llm_train_config and --text_tokenizer_path.")
-    if not (args.prompt_text or (args.prompt_json and os.path.isfile(args.prompt_json))):
-        raise ValueError("Set --prompt_text or --prompt_json.")
-    if ((args.audio or args.audio_dir)
-        and (not args.codec_config or not args.codec_ckpt)
-    ):
-        raise ValueError("For raw audio, set --codec_config and --codec_ckpt.")
     
     if args.stage in ("1", "all"):
+        # validaciones input para speech edit
+        has_src_audio = (
+            args.audio and os.path.isfile(args.audio)
+            or (args.audio_dir and os.path.isdir(args.audio_dir))
+            or (args.token_dir and os.path.isdir(args.token_dir))
+        )
+    
+        if not has_src_audio:
+            raise ValueError(
+                f"speech edit task requires --audio, --audio_dir, or --token_dir."
+            )
+        if args.text_file:
+            raise ValueError("speech_edit uses --text, not --text_file.")
+        if not args.text or not args.text.strip():
+            raise ValueError("speech_edit requires an instruction in --text.")
+    
+        if not args.llm_train_config or not args.text_tokenizer_path:
+            raise ValueError("Set --llm_train_config and --text_tokenizer_path.")
+        if not (args.prompt_text or (args.prompt_json and os.path.isfile(args.prompt_json))):
+            raise ValueError("Set --prompt_text or --prompt_json.")
+        if ((args.audio or args.audio_dir)
+            and (not args.codec_config or not args.codec_ckpt)
+        ):
+            raise ValueError("For raw audio, set --codec_config and --codec_ckpt.")
+        
         run_generation_stage1(args)
         if args.stage == "1":
             print("[Done] Stage 1 only. Run with --stage 2 --token_dir ... to decode to wav.")
             return
         _unload_and_clear_cuda()
-        if not args.token_dir:
-            args.token_dir = args.output_dir
+        args.token_dir = args.output_dir
+
     if args.stage in ("2", "all"):
         if not args.codec_config or not args.codec_ckpt:
             raise ValueError("For stage 2 or all set --codec_config and --codec_ckpt.")

@@ -142,6 +142,8 @@ def run_generation_stage1(args, loader: AudioLoader):
     os.makedirs(out_dir, exist_ok=True)
 
     # speech_s2s: input = source audio (or token_dir with source .pt); output = generated .pt
+    generated_dir = Path(out_dir) / "generated"
+    generated_dir.mkdir(parents=True, exist_ok=True)
     cond_keys = speech_edit_format["keys"][:-2]
     cond_types = speech_edit_format["type"][:-2]
 
@@ -207,12 +209,12 @@ def run_generation_stage1(args, loader: AudioLoader):
                 topk=args.topk,
                 cfg_scale=args.cfg_scale,
             )
-            edit.reason_path = Path(out_dir) / f"{edit.output_id}_reason.pt"
-            edit.semantic_path = Path(out_dir) / f"{edit.output_id}_semantic.pt"
+            edit.reason_path = generated_dir / f"{edit.output_id}_reason.pt"
+            edit.semantic_path = generated_dir / f"{edit.output_id}_semantic.pt"
             torch.save(reason_tokens.cpu(), edit.reason_path)
             torch.save(semantic_tokens.cpu(), edit.semantic_path)
             print(f"[Stage1] speech_edit {edit.output_id} -> {edit.reason_path}, {edit.semantic_path}")
-    return out_dir
+    return str(generated_dir)
 
     
 
@@ -306,6 +308,7 @@ def main():
             raise ValueError("With --dataset, use --audio_dir without --audio or --token_dir.")
         loader = AudioLoader(args.audio_dir, args.dataset, max_samples=args.max_samples)
         loader.prepare_samples()
+        print(f"[AudioLoader] Inicializado: {len(loader.samples)} audios preparados.")
 
         # validaciones input para speech edit
         has_src_audio = (
@@ -331,19 +334,23 @@ def main():
             and (not args.codec_config or not args.codec_ckpt)
         ):
             raise ValueError("For raw audio, set --codec_config and --codec_ckpt.")
-        
-        run_generation_stage1(args, loader)
+
+        # cuando acaba la generacion del stage 1, se devuelve el path donde se ha guardado
+        # los tokens de reason y semantic del codec 
+        generated_dir = run_generation_stage1(args, loader)
         if args.stage == "1":
             print("[Done] Stage 1 only. Run with --stage 2 --token_dir ... to decode to wav.")
             return
         _unload_and_clear_cuda()
-        args.token_dir = args.output_dir
+        args.token_dir = generated_dir
 
     if args.stage in ("2", "all"):
         if not args.codec_config or not args.codec_ckpt:
             raise ValueError("For stage 2 or all set --codec_config and --codec_ckpt.")
         if args.stage == "2" and not args.token_dir:
-            args.token_dir = args.output_dir
+            args.token_dir = os.path.join(args.output_dir, "generated")
+        if not args.wav_dir:
+            args.wav_dir = os.path.join(args.output_dir, "wavs")
         run_generation_stage2(args)
     print("[Done] Generation pipeline finished.")
     return

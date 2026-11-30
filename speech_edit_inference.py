@@ -6,6 +6,7 @@ import glob
 import json
 import os
 import random
+from pathlib import Path
 import sys
 import torch
 import torchaudio
@@ -23,6 +24,7 @@ from llm_models.model_new import Model_stage3, ModelArgs
 from llm_utils.train_utils import resume_for_inference
 from llm_utils.arguments import str2bool
 from llm_utils.task_definition import speech_edit_format
+from audio_loader import AudioLoader, AudioSample
 
 
 TASK_NAME="speech_edit"
@@ -72,17 +74,12 @@ def _unload_and_clear_cuda():
 
 
 # --------------- Understanding: audio -> tokenize -> LLM -> text ---------------
-def _encode_audio_to_tokens(args, device):
+def _encode_audio_to_tokens(args, device, samples: list[AudioSample]):
     """Encode audio with ReasoningCodec, save *_reason.pt / *_semantic.pt, return (output_dir, list of base names)."""
     codec = _load_codec(args, device)
     sample_rate = codec.sample_rate
-    if getattr(args, "audio", None) and os.path.isfile(args.audio):
-        audio_list = [(os.path.splitext(os.path.basename(args.audio))[0], args.audio)]
-    elif getattr(args, "audio_dir", None) and os.path.isdir(args.audio_dir):
-        wavs = sorted(glob.glob(os.path.join(args.audio_dir, "*.wav")))
-        audio_list = [(os.path.splitext(os.path.basename(p))[0], p) for p in wavs]
-    else:
-        raise ValueError("Provide --audio (single wav) or --audio_dir (dir of wavs) for understanding task.")
+    #("audio_001", "/datos/audio_001.wav")
+    audio_list = [(sample.source_id, str(sample.audio_path)) for sample in samples]
 
     out_dir = args.output_dir
     os.makedirs(out_dir, exist_ok=True)
@@ -97,6 +94,9 @@ def _encode_audio_to_tokens(args, device):
         # wave = codec.detokenize_no_reason(rec_codec, return_reasoning_text=False, steps=10)
         #torchaudio.save(os.path.join(out_dir, f"{name}_wave.wav"), wave, sample_rate=sample_rate)
         print(f"[Encode] {path} -> {name}_reason.pt, {name}_semantic.pt")
+    for sample in samples:
+        sample.reason_path = Path(out_dir) / f"{sample.source_id}_reason.pt"
+        sample.semantic_path = Path(out_dir) / f"{sample.source_id}_semantic.pt"
     return out_dir, names
 
 
@@ -134,8 +134,10 @@ def _load_config_and_llm(args):
     return train_args, model, device
 
 # --------------- Generation: text -> LLM -> token -> Codec decode to wav ---------------
-def run_generation_stage1(args):
+def run_generation_stage1(args, loader: AudioLoader):
     """Generation stage1: load LLM + task Generator from evaluation, predict reason/semantic tokens, save .pt."""
+    if loader is None:
+        raise TypeError("Empty loader, can't read dataset")
     out_dir = args.output_dir
     os.makedirs(out_dir, exist_ok=True)
 
@@ -151,7 +153,7 @@ def run_generation_stage1(args):
         os.makedirs(source_dir, exist_ok=True)
         orig_out = args.output_dir
         args.output_dir = source_dir
-        source_dir, names = _encode_audio_to_tokens(args, device)
+        source_dir, names = _encode_audio_to_tokens(args, device, loader.samples)
         args.output_dir = orig_out
         _unload_and_clear_cuda()
     elif getattr(args, "token_dir", None) and os.path.isdir(args.token_dir):
@@ -173,41 +175,43 @@ def run_generation_stage1(args):
     text_tokenizer = generator._text_tokenizer
     task_prompt = _get_prompt_tensor(args, text_tokenizer)
 
-    instruction_tokens = torch.tensor(
-        text_tokenizer.tokenize(args.text.strip()),
-        dtype=torch.long,
-    )
-
-    for name in names:
-        reason_path = os.path.join(source_dir, f"{name}_reason.pt")
-        semantic_path = os.path.join(source_dir, f"{name}_semantic.pt")
-        if not os.path.isfile(reason_path) or not os.path.isfile(semantic_path):
-            print(f"[Skip] {name}: missing source {reason_path} or {semantic_path}")
+    for sample in loader.samples:
+        reason_path = sample.reason_path
+        semantic_path = sample.semantic_path
+        if reason_path is None or semantic_path is None or not reason_path.is_file() or not semantic_path.is_file():
+            print(f"[Skip] {sample.source_id}: missing source tokens")
             continue
         reason = torch.load(reason_path, map_location="cpu")
         semantic = torch.load(semantic_path, map_location="cpu")
-        d = {
-            "reason_seq_1": reason,
-            "semantic_seq_1": semantic,
-            "reason_seq_2": reason,
-            "semantic_seq_2": semantic,
-        }
 
-        d["text_seq"] = instruction_tokens
+        for edit in sample.edits:
+            instruction_tokens = torch.tensor(
+                text_tokenizer.tokenize(edit.instruction.strip()),
+                dtype=torch.long,
+            )
+            d = {
+                "reason_seq_1": reason,
+                "semantic_seq_1": semantic,
+                "reason_seq_2": reason,
+                "semantic_seq_2": semantic,
+                "text_seq": instruction_tokens,
+            }
 
-        reason_tokens, semantic_tokens = generator.generate_audio(
-            task_prompt=task_prompt,
-            task_name="speech_edit", # speech s2s or speech edit
-            d=d,
-            keys=cond_keys,
-            types=cond_types,
-            temperature=args.temperature,
-            topk=args.topk,
-            cfg_scale=args.cfg_scale,
-        )
-        torch.save(reason_tokens.cpu(), os.path.join(out_dir, f"{name}_reason.pt"))
-        torch.save(semantic_tokens.cpu(), os.path.join(out_dir, f"{name}_semantic.pt"))
-        print(f"[Stage1] speech_s2s {name} -> {name}_reason.pt, {name}_semantic.pt")
+            reason_tokens, semantic_tokens = generator.generate_audio(
+                task_prompt=task_prompt,
+                task_name="speech_edit",
+                d=d,
+                keys=cond_keys,
+                types=cond_types,
+                temperature=args.temperature,
+                topk=args.topk,
+                cfg_scale=args.cfg_scale,
+            )
+            edit.reason_path = Path(out_dir) / f"{edit.output_id}_reason.pt"
+            edit.semantic_path = Path(out_dir) / f"{edit.output_id}_semantic.pt"
+            torch.save(reason_tokens.cpu(), edit.reason_path)
+            torch.save(semantic_tokens.cpu(), edit.semantic_path)
+            print(f"[Stage1] speech_edit {edit.output_id} -> {edit.reason_path}, {edit.semantic_path}")
     return out_dir
 
     
@@ -249,6 +253,8 @@ def get_parser():
     p.add_argument("--stage", type=str, default="all", choices=["1", "2", "all"],
                    help="Generation only: 1=LLM->tokens, 2=codec->wav, all=both (unload LLM in between)")
     # Understanding inputs
+    p.add_argument("--dataset", choices=AudioLoader.DATASETS, default=None)
+    p.add_argument("--max_samples", type=int, default=None, help="Maximum dataset source audios")
     p.add_argument("--audio", type=str, default=None, help="Single wav path (understanding)")
     p.add_argument("--audio_dir", type=str, default=None, help="Dir of wavs (understanding)")
     p.add_argument("--reason_pt", type=str, default=None, help="Pre-tokenized reason.pt (understanding, skip encode)")
@@ -292,8 +298,15 @@ def get_parser():
 def main():
     parser = get_parser()
     args = parser.parse_args()
-    
+    loader = None
     if args.stage in ("1", "all"):
+        if args.dataset is None:
+            raise ValueError("Stage 1 requires --dataset and --audio_dir to prepare AudioLoader.")
+        if args.audio or args.token_dir:
+            raise ValueError("With --dataset, use --audio_dir without --audio or --token_dir.")
+        loader = AudioLoader(args.audio_dir, args.dataset, max_samples=args.max_samples)
+        loader.prepare_samples()
+
         # validaciones input para speech edit
         has_src_audio = (
             args.audio and os.path.isfile(args.audio)
@@ -306,9 +319,9 @@ def main():
                 f"speech edit task requires --audio, --audio_dir, or --token_dir."
             )
         if args.text_file:
-            raise ValueError("speech_edit uses --text, not --text_file.")
-        if not args.text or not args.text.strip():
-            raise ValueError("speech_edit requires an instruction in --text.")
+            raise ValueError("speech_edit uses dataset edit instructions, not --text_file.")
+        if args.text and args.text.strip():
+            raise ValueError("Dataset editing uses EditRequest instructions; omit --text.")
     
         if not args.llm_train_config or not args.text_tokenizer_path:
             raise ValueError("Set --llm_train_config and --text_tokenizer_path.")
@@ -319,7 +332,7 @@ def main():
         ):
             raise ValueError("For raw audio, set --codec_config and --codec_ckpt.")
         
-        run_generation_stage1(args)
+        run_generation_stage1(args, loader)
         if args.stage == "1":
             print("[Done] Stage 1 only. Run with --stage 2 --token_dir ... to decode to wav.")
             return

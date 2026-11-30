@@ -19,8 +19,7 @@
 !prompts/**
 !tools/
 !tools/**
-!infer_ravdess.py
-!infer_emomatch.py
+!speech_edit_inference.py
 
 **/__pycache__
 **/*.py[cod]

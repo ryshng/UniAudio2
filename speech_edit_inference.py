@@ -142,7 +142,7 @@ def run_generation_stage1(args, loader: AudioLoader):
     os.makedirs(out_dir, exist_ok=True)
 
     # speech_s2s: input = source audio (or token_dir with source .pt); output = generated .pt
-    generated_dir = Path(out_dir) / "generated"
+    generated_dir = Path(out_dir) / "augmented"
     generated_dir.mkdir(parents=True, exist_ok=True)
     cond_keys = speech_edit_format["keys"][:-2]
     cond_types = speech_edit_format["type"][:-2]
@@ -348,7 +348,7 @@ def main():
         if not args.codec_config or not args.codec_ckpt:
             raise ValueError("For stage 2 or all set --codec_config and --codec_ckpt.")
         if args.stage == "2" and not args.token_dir:
-            args.token_dir = os.path.join(args.output_dir, "generated")
+            args.token_dir = os.path.join(args.output_dir, "augmented")
         if not args.wav_dir:
             args.wav_dir = os.path.join(args.output_dir, "wavs")
         run_generation_stage2(args)

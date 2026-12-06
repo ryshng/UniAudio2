@@ -1,7 +1,11 @@
 set -e
 
-DATA_ROOT="/var/tmp_home/shuanglong/uniaudio2-data"
+#cambiar segun el dataset
+DATASET="ravdess"
 DATASET_DIR="/mnt/datasets/RAVDESS/NEUTRAL"
+AUGMENTED_DEST="RAVDESSAugmented"
+
+DATA_ROOT="/var/tmp_home/shuanglong/uniaudio2-data"
 OUTPUT_DIR="/var/tmp_home/shuanglong/output"
 
 mkdir -p "$OUTPUT_DIR"
@@ -12,13 +16,13 @@ docker run --rm --gpus all --network none \
   -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
   --mount "type=bind,src=$DATA_ROOT/checkpoints,dst=/models,readonly" \
   --mount "type=bind,src=$DATA_ROOT/config,dst=/config,readonly" \
-  --mount "type=bind,src=$DATASET_DIR,dst=/app/datasets/RAVDESS,readonly" \
+  --mount "type=bind,src=$DATASET_DIR,dst=/audios,readonly" \
   --mount "type=bind,src=$OUTPUT_DIR,dst=/output" \
   uniaudio2:dev python speech_edit_inference.py \
     --stage all \
-    --dataset ravdess \
-    --audio_dir /app/datasets/RAVDESS \
-    --output_dir /output/RAVDESSGenerated \
+    --dataset "$DATASET" \
+    --audio_dir /audios \
+    --output_dir /output/$AUGMENTED_DEST \
     --prompt_text "Edit the speech according to the following instruction:" \
     --llm_train_config /models/llm_config.yaml \
     --resume /models/llm_ep3.checkpoint \

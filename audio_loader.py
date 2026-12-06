@@ -27,9 +27,14 @@ class AudioLoader:
     Audio Loader class.
     """
 
-    DATASETS = ["ravdess"]
+    DATASETS = ["ravdess", "emomatchsp"]
 
     LABELS_BY_DATASET = {
+        "emomatchsp": {
+            "Neutro": "neutral", "Alegria": "happy", "Tristeza": "sad",
+            "Ira": "angry", "Miedo": "fearful", "Asco": "disgusted",
+            "Sorpresa": "surprised",
+        },
         "ravdess": {
             "01": "neutral", "02": "calm", "03": "happy", "04": "sad",
             "05": "angry", "06": "fearful", "07": "disgusted", "08": "surprised",
@@ -62,6 +67,8 @@ class AudioLoader:
         self.discover_audio()
         if self.dataset == "ravdess":
             samples = self._prepare_ravdess_samples()
+        elif self.dataset == "emomatchsp":
+            samples = self._prepare_emomatchsp_samples()
         else:
             raise NotImplementedError(f"Sample preparation is not implemented for: {self.dataset}")
 
@@ -73,6 +80,22 @@ class AudioLoader:
             raise ValueError("Duplicate source identifiers.")
         self.samples = samples
         return self.samples
+
+    def _prepare_emomatchsp_samples(self):
+        """Extrae la emoción del segundo campo del nombre de cada WAV."""
+        samples = []
+        for path in self.audio_paths:
+            fields = path.stem.split("_")
+            if len(fields) < 3 or fields[1] not in self.labels:
+                raise ValueError(f"Invalid EmoMatchSpanishDB filename: {path.name}")
+            source_emotion = self.labels[fields[1]]
+            edits = [
+                EditRequest(f"{path.stem}_{target}", target,
+                            f"Make the speech sound {target}")
+                for target in self.labels.values() if target != source_emotion
+            ]
+            samples.append(AudioSample(path.stem, path, source_emotion, edits=edits))
+        return samples
 
     def _prepare_ravdess_samples(self):
         """

@@ -17,11 +17,12 @@ mkdir -p "$OUTPUT_DIR"
 docker run --rm --gpus all --network none \
   --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e USER="$(id -un)" \
+  -e PYTHONPATH=/app \
   -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
   --mount "type=bind,src=$MODEL_DIR,dst=/model,readonly" \
   --mount "type=bind,src=$AUDIO_DIR,dst=/audios,readonly" \
   --mount "type=bind,src=$OUTPUT_DIR,dst=/app/speech_emotion_recognition/output" \
-  ser-inference python -m speech_emotion_recognition.main \
+  ser-inference:dev python speech_emotion_recognition/main.py \
     --model_path /model \
     --audio_dir /audios \
     --dataset "$DATASET" \

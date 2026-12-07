@@ -82,13 +82,15 @@ class AudioLoader:
         return self.samples
 
     def _prepare_emomatchsp_samples(self):
-        """Extrae la emoción del segundo campo del nombre de cada WAV."""
+        """Selecciona los WAV cuyo segundo campo identifica la emoción neutra."""
         samples = []
         for path in self.audio_paths:
             fields = path.stem.split("_")
             if len(fields) < 3 or fields[1] not in self.labels:
                 raise ValueError(f"Invalid EmoMatchSpanishDB filename: {path.name}")
             source_emotion = self.labels[fields[1]]
+            if source_emotion != "neutral":
+                continue
             edits = [
                 EditRequest(f"{path.stem}_{target}", target,
                             f"Make the speech sound {target}")

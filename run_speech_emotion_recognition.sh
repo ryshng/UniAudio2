@@ -6,7 +6,7 @@ AUGMENTED_DEST="RAVDESSAugmented"
 DATASET="ravdess"
 OUTPUT_NAME="ravdess-augmented.csv"
 
-
+# rutas estaticas
 MODEL_DIR="/var/tmp_home/shuanglong/models/wav2vecEmoMatchDB"
 AUDIO_DIR="/var/tmp_home/shuanglong/output/$AUGMENTED_DEST"
 OUTPUT_DIR="/var/tmp_home/shuanglong/predictions"

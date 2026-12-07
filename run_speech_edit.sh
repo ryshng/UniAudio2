@@ -5,6 +5,11 @@ DATASET="ravdess"
 DATASET_DIR="/mnt/datasets/RAVDESS/NEUTRAL"
 AUGMENTED_DEST="RAVDESSAugmented"
 
+DATASET="emomatchsp"
+DATASET_DIR="/mnt/datasets/EmoMatchSpanishDB"
+AUGMENTED_DEST="EmoMatchSpanishDBAugmented"
+
+# rutas estaticas
 DATA_ROOT="/var/tmp_home/shuanglong/uniaudio2-data"
 OUTPUT_DIR="/var/tmp_home/shuanglong/output"
 
@@ -22,7 +27,7 @@ docker run --rm --gpus all --network none \
     --stage all \
     --dataset "$DATASET" \
     --audio_dir /audios \
-    --output_dir /output/$AUGMENTED_DEST \
+    --output_dir "/output/$AUGMENTED_DEST" \
     --prompt_text "Edit the speech according to the following instruction:" \
     --llm_train_config /models/llm_config.yaml \
     --resume /models/llm_ep3.checkpoint \
